@@ -30,7 +30,7 @@ struct Peminjaman {
     string namaKelas;
     string keperluan;
     StatusPinjam status;
-    system_clock::time_point waktuExpired; // Batas tanggal & jam berakhir
+    system_clock::time_point waktuExpired; // Batas tanggal & jam berakhir (WIB)
 };
 
 struct Akun {
@@ -76,15 +76,17 @@ vector<Akun> daftarAkun = {
 
 const string PASSWORD_ADMIN = "123321";
 
-// Offset simulasi waktu (detik) untuk keperluan uji coba tanpa menunggu waktu asli
+// Offset zona waktu WIB (UTC+7 dalam detik) + offset simulasi uji coba
+const long long OFFSET_WIB_DETIK = 7 * 3600;
 long long offsetSimulasiDetik = 0;
 
 // ==========================================
 // 3. FUNGSI TAMBAHAN
 // ==========================================
 
+// Mengambil waktu realtime dalam WIB (UTC+7) + offset simulasi
 system_clock::time_point waktuSekarang() {
-    return system_clock::now() + seconds(offsetSimulasiDetik);
+    return system_clock::now() + seconds(OFFSET_WIB_DETIK + offsetSimulasiDetik);
 }
 
 void urutkanKelas() {
@@ -97,19 +99,16 @@ void urutkanKelas() {
     }
 }
 
-// Mengubah enum status menjadi tulisan
 string statusKeString(StatusPinjam s) {
     if (s == MENUNGGU) return "Menunggu";
     if (s == DISETUJUI) return "Disetujui";
     return "Ditolak";
 }
 
-// Cek tahun kabisat
 bool adalahTahunKabisat(int tahun) {
     return (tahun % 4 == 0 && tahun % 100 != 0) || (tahun % 400 == 0);
 }
 
-// Jumlah hari valid pada bulan tertentu
 int jumlahHariDalamBulan(int tahun, int bulan) {
     if (bulan == 2) {
         return adalahTahunKabisat(tahun) ? 29 : 28;
@@ -120,19 +119,23 @@ int jumlahHariDalamBulan(int tahun, int bulan) {
     return 31;
 }
 
-// Mengubah input tanggal & jam ("YYYY-MM-DD HH:MM") ke system_clock::time_point
-bool parseTanggalWaktuKeTimePoint(const string& inputStr, system_clock::time_point& hasil) {
-    int tahun, bulan, hari, jam, menit;
-    char dash1, dash2, colon;
+// Konversi kalender Gregorian ke jumlah hari sejak 1970-01-01 (UTC-safe)
+long long hariSejakEpoch(int tahun, int bulan, int hari) {
+    tahun -= bulan <= 2;
+    const int era = (tahun >= 0 ? tahun : tahun - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(tahun - era * 400);
+    const unsigned doy = (153 * (bulan + (bulan > 2 ? -3 : 9)) + 2) / 5 + hari - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097LL + static_cast<long long>(doe) - 719468LL;
+}
 
-    stringstream ss(inputStr);
-    if (!(ss >> tahun >> dash1 >> bulan >> dash2 >> hari >> jam >> colon >> menit) ||
-        dash1 != '-' || dash2 != '-' || colon != ':') {
-        return false;
-    }
+// Validasi & parsing input tanggal ("YYYY-MM-DD")
+bool parseTanggal(const string& inputTanggal, int& tahun, int& bulan, int& hari) {
+    char dash1, dash2, sisa;
+    stringstream ss(inputTanggal);
 
-    char sisa;
-    if (ss >> sisa) {
+    if (!(ss >> tahun >> dash1 >> bulan >> dash2 >> hari) ||
+        dash1 != '-' || dash2 != '-' || (ss >> sisa)) {
         return false;
     }
 
@@ -141,40 +144,39 @@ bool parseTanggalWaktuKeTimePoint(const string& inputStr, system_clock::time_poi
     }
 
     int maxHari = jumlahHariDalamBulan(tahun, bulan);
-    if (hari < 1 || hari > maxHari) {
+    return (hari >= 1 && hari <= maxHari);
+}
+
+// Validasi & parsing input jam ("HH:MM")
+bool parseJam(const string& inputJam, int& jam, int& menit) {
+    char colon, sisa;
+    stringstream ss(inputJam);
+
+    if (!(ss >> jam >> colon >> menit) ||
+        colon != ':' || (ss >> sisa)) {
         return false;
     }
 
-    if (jam < 0 || jam > 23 || menit < 0 || menit > 59) {
-        return false;
-    }
+    return (jam >= 0 && jam <= 23 && menit >= 0 && menit <= 59);
+}
 
-    tm waktuTm = {};
-    waktuTm.tm_year = tahun - 1900;
-    waktuTm.tm_mon  = bulan - 1;
-    waktuTm.tm_mday = hari;
-    waktuTm.tm_hour = jam;
-    waktuTm.tm_min  = menit;
-    waktuTm.tm_sec  = 0;
-    waktuTm.tm_isdst = -1;
-
-    time_t waktuT = mktime(&waktuTm);
-    if (waktuT == -1) {
-        return false;
-    }
-
-    hasil = system_clock::from_time_t(waktuT);
+// Menggabungkan tanggal & jam ke time_point (konsisten dengan waktuSekarang)
+bool gabungkanTanggalWaktu(int tahun, int bulan, int hari, int jam, int menit,
+                           system_clock::time_point& hasil) {
+    long long totalHari = hariSejakEpoch(tahun, bulan, hari);
+    long long totalDetik = totalHari * 86400LL + jam * 3600LL + menit * 60LL;
+    hasil = system_clock::from_time_t(static_cast<time_t>(totalDetik));
     return true;
 }
 
-// Format batas waktu menjadi string "YYYY-MM-DD HH:MM"
+// Format batas waktu menjadi string "YYYY-MM-DD HH:MM" (menggunakan gmtime karena offset WIB sudah dihitung)
 string formatTanggalWaktu(system_clock::time_point tp) {
     time_t waktuT = system_clock::to_time_t(tp);
     tm waktuTm = {};
 #if defined(_WIN32) || defined(_WIN64)
-    localtime_s(&waktuTm, &waktuT);
+    gmtime_s(&waktuTm, &waktuT);
 #else
-    localtime_r(&waktuT, &waktuTm);
+    gmtime_r(&waktuT, &waktuTm);
 #endif
     ostringstream oss;
     oss << put_time(&waktuTm, "%Y-%m-%d %H:%M");
@@ -259,7 +261,6 @@ void tampilkanDanCariKelasKosong() {
     bersihkanPeminjamanExpired();
     urutkanKelas();
 
-    // Mengumpulkan indeks ruangan kosong
     vector<int> indeksKosong;
 
     for (size_t i = 0; i < daftarKelas.size(); i++) {
@@ -285,21 +286,19 @@ void tampilkanDanCariKelasKosong() {
             / jumlahPerHalaman;
 
         cout << "\n=== DAFTAR RUANGAN KOSONG ===\n";
-        cout << "Halaman " << halaman + 1<< " dari " << totalHalaman << endl;
+        cout << "Halaman " << halaman + 1 << " dari " << totalHalaman << endl;
 
         cout << left << setw(5) << "No" << setw(20) << "Nama Ruangan"
              << "Status" << endl;
-         cout << string(40,'-')<<endl;
+        cout << string(40, '-') << endl;
 
-        // Menentukan batas data halaman
         int awal = halaman * jumlahPerHalaman;
         int akhir = awal + jumlahPerHalaman;
 
-        if (akhir > indeksKosong.size()) {
+        if (akhir > static_cast<int>(indeksKosong.size())) {
             akhir = indeksKosong.size();
         }
 
-        // Menampilkan maksimal 5 ruangan
         for (int i = awal; i < akhir; i++) {
             int indexKelas = indeksKosong[i];
 
@@ -308,7 +307,7 @@ void tampilkanDanCariKelasKosong() {
                  << "Kosong" << endl;
         }
 
-        cout << string(40,'-')<<endl;
+        cout << string(40, '-') << endl;
 
         cout << "1. Halaman Berikutnya\n";
         cout << "2. Halaman Sebelumnya\n";
@@ -359,7 +358,7 @@ void tampilkanDanCariKelasKosong() {
                 cout << "Ruangan tidak ditemukan atau sedang digunakan.\n";
             }
 
-            cout << string(40,'-')<<endl;
+            cout << string(40, '-') << endl;
         }
         else if (pilihan != 0) {
             cout << "Pilihan tidak valid!\n";
@@ -377,6 +376,7 @@ void ajukanPeminjaman(const string& username) {
     urutkanKelas();
 
     cout << "\n=== AJUKAN PEMINJAMAN RUANGAN ===\n";
+    cout << "Waktu Sistem Sekarang : " << formatTanggalWaktu(waktuSekarang()) << " WIB\n\n";
 
     vector<int> indeksKosong;
 
@@ -414,19 +414,36 @@ void ajukanPeminjaman(const string& username) {
     cin.ignore(numeric_limits<streamsize>::max(), '\n');
     getline(cin, keperluan);
 
-    string batasInput;
-    system_clock::time_point waktuExpired;
+    // Input 1: Tanggal terlebih dahulu
+    string tanggalInput;
+    int tahun, bulan, hari;
+    cout << "Masukkan batas tanggal (YYYY-MM-DD, cth: 2026-11-30): ";
+    getline(cin, tanggalInput);
 
-    cout << "Masukkan batas tanggal & waktu (YYYY-MM-DD HH:MM, cth: 2026-11-26 17:00): ";
-    getline(cin, batasInput);
-
-    if (!parseTanggalWaktuKeTimePoint(batasInput, waktuExpired)) {
-        cout << "Format tanggal/waktu tidak valid! Gunakan YYYY-MM-DD HH:MM.\n";
+    if (!parseTanggal(tanggalInput, tahun, bulan, hari)) {
+        cout << "Format tanggal tidak valid! Gunakan YYYY-MM-DD.\n";
         return;
     }
 
+    // Input 2: Jam di bawahnya
+    string jamInput;
+    int jam, menit;
+    cout << "Masukkan batas jam     (HH:MM, cth: 18:00)     : ";
+    getline(cin, jamInput);
+
+    if (!parseJam(jamInput, jam, menit)) {
+        cout << "Format jam tidak valid! Gunakan HH:MM (24 jam).\n";
+        return;
+    }
+
+    system_clock::time_point waktuExpired;
+    gabungkanTanggalWaktu(tahun, bulan, hari, jam, menit, waktuExpired);
+
+    // Validasi: tidak boleh sama dengan atau melewati waktu sekarang
     if (waktuExpired <= waktuSekarang()) {
-        cout << "Batas tanggal & waktu harus setelah waktu sistem saat ini!\n";
+        cout << "\n[GAGAL] Batas tanggal & jam (" << formatTanggalWaktu(waktuExpired)
+             << " WIB) sudah terlewati!\n";
+        cout << "Waktu sekarang adalah " << formatTanggalWaktu(waktuSekarang()) << " WIB.\n";
         return;
     }
 
@@ -443,7 +460,7 @@ void ajukanPeminjaman(const string& username) {
 
     cout << "\nPermohonan peminjaman " << namaRuang
          << " berhasil dikirim (Status: Menunggu, Batas: "
-         << formatTanggalWaktu(waktuExpired) << ").\n";
+         << formatTanggalWaktu(waktuExpired) << " WIB).\n";
 }
 
 // ==========================================
@@ -491,34 +508,22 @@ void riwayatPeminjaman(const string& username) {
         int nomor = 1;
 
         for (size_t i = 0; i < daftarPinjam.size(); i++) {
-
-            // Hanya riwayat user yang sedang login
             if (daftarPinjam[i].namaPeminjam != username) {
                 continue;
             }
 
             bool sesuaiFilter = false;
 
-            // Filter semua riwayat
             if (pilihan == 1) {
                 sesuaiFilter = true;
             }
-
-            // Filter disetujui
-            else if (pilihan == 2 &&
-                     daftarPinjam[i].status == DISETUJUI) {
+            else if (pilihan == 2 && daftarPinjam[i].status == DISETUJUI) {
                 sesuaiFilter = true;
             }
-
-            // Filter ditolak
-            else if (pilihan == 3 &&
-                     daftarPinjam[i].status == DITOLAK) {
+            else if (pilihan == 3 && daftarPinjam[i].status == DITOLAK) {
                 sesuaiFilter = true;
             }
-
-            // Filter menunggu
-            else if (pilihan == 4 &&
-                     daftarPinjam[i].status == MENUNGGU) {
+            else if (pilihan == 4 && daftarPinjam[i].status == MENUNGGU) {
                 sesuaiFilter = true;
             }
 
@@ -557,7 +562,6 @@ void permohonanPeminjaman() {
     cout << "DAFTAR PERMOHONAN PEMINJAMAN" << endl;
     cout << string(50, '=') << endl;
 
-    // Menyimpan indeks permohonan yang menunggu
     vector<int> indeksMenunggu;
     bool adaData = false;
 
@@ -598,7 +602,6 @@ void permohonanPeminjaman() {
         return;
     }
 
-    // Mengambil indeks asli data peminjaman
     size_t index = indeksMenunggu[nomorPilih - 1];
 
     int keputusan;
@@ -619,7 +622,6 @@ void permohonanPeminjaman() {
             }
         }
 
-        // Otomatis menolak permohonan MENUNGGU lain pada ruangan yang sama
         int jumlahDitolakOtomatis = 0;
         for (size_t k = 0; k < daftarPinjam.size(); k++) {
             if (k != index &&
@@ -639,7 +641,6 @@ void permohonanPeminjaman() {
     }
     else if (keputusan == 2) {
         daftarPinjam[index].status = DITOLAK;
-
         cout << "Peminjaman berhasil ditolak.\n";
     }
     else {
@@ -657,7 +658,7 @@ void menuUjiCobaWaktu() {
     do {
         cout << "\n========== UJI COBA WAKTU ==========\n";
         cout << "Waktu sistem aktif: " << formatTanggalWaktu(waktuSekarang())
-             << " (Offset: " << offsetSimulasiDetik << " detik)\n";
+             << " WIB (Offset simulasi: " << offsetSimulasiDetik << " detik)\n";
         cout << "1. Majukan waktu +1 jam\n";
         cout << "2. Majukan waktu +1 hari\n";
         cout << "3. Reset waktu ke waktu asli sekarang\n";
@@ -735,7 +736,6 @@ void tambahAkun() {
     cout << "Username baru: ";
     cin >> username;
 
-    // Memeriksa username yang sudah digunakan
     for (size_t i = 0; i < daftarAkun.size(); i++) {
         if (daftarAkun[i].username == username) {
             cout << "Username sudah digunakan!\n";
@@ -869,6 +869,8 @@ int main() {
         cout << "\n================================\n";
         cout << "       A.R.C ROOM SYSTEM        \n";
         cout << "================================\n";
+        cout << "Waktu Sistem : " << formatTanggalWaktu(waktuSekarang()) << " WIB\n";
+        cout << "--------------------------------\n";
         cout << "1. Login\n";
         cout << "2. Tambah Akun\n";
         cout << "3. Uji Coba Waktu (Simulasi)\n";
